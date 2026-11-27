@@ -1,8 +1,8 @@
 {
 	"FileVersion": 3,
 	"Version": 2,
-	"VersionName": "2.4.10",
-	"SemVersion": "2.4.10",
+	"VersionName": "2.4.11",
+	"SemVersion": "2.4.11",
 	"FriendlyName": "Archipelago",
 	"Description": "Provides connection to an Archipelago multiworld",
 	"Category": "Modding",
@@ -29,7 +29,7 @@
 		{
 			"Name": "SML",
 			"Enabled": true,
-			"SemVersion": "^3.12.0"
+			"SemVersion": "^3.12.1"
 		},
 		{
 			"Name": "ContentLib",
@@ -55,7 +55,7 @@
 		{
 			"Name": "AdditionalDepots",
 			"Enabled": true,
-			"SemVersion": "^1.1.2"
+			"SemVersion": "^1.1.5"
 		},
 		{
 			"Name": "FreeSamples",
@@ -68,5 +68,5 @@
 			"BasePlugin": true
 		}
 	],
-	"GameVersion": ">=491125"
+	"GameVersion": ">=520140"
 }
