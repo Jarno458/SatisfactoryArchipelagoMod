@@ -6,11 +6,14 @@
 #include "Data/ApMappings.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "ApUtils.h"
+#include "Engine/GameInstance.h"
 #include "Logging/StructuredLog.h"
 
 DEFINE_LOG_CATEGORY(LogApSchematicPatcherSubsystem);
 
 #define LOCTEXT_NAMESPACE "Archipelago"
+
+UClass* AApSchematicPatcherSubsystem::workshopComponent = nullptr;
 
 AApSchematicPatcherSubsystem::AApSchematicPatcherSubsystem() {
 	PrimaryActorTick.bCanEverTick = true;
@@ -39,7 +42,7 @@ void AApSchematicPatcherSubsystem::GetLifetimeReplicatedProps(TArray<FLifetimePr
 	DOREPLIFETIME_WITH_PARAMS_FAST(AApSchematicPatcherSubsystem, replicatedMilestones, replicationParams);
 	DOREPLIFETIME_WITH_PARAMS_FAST(AApSchematicPatcherSubsystem, replicatedCollectedLocations, replicationParams);
 	DOREPLIFETIME_WITH_PARAMS_FAST(AApSchematicPatcherSubsystem, replicatedStarterRecipes, replicationParams);
-	DOREPLIFETIME_WITH_PARAMS_FAST(AApSchematicPatcherSubsystem, replicatedStarterRecipes, replicationParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(AApSchematicPatcherSubsystem, replicatedSlotData, replicationParams);
 }
 
 void AApSchematicPatcherSubsystem::BeginPlay() {
@@ -80,14 +83,6 @@ void AApSchematicPatcherSubsystem::OnRep_ConnectionInfoAvailable() {
 	TryInitialize();
 }
 
-/*void AApSchematicPatcherSubsystem::OnRep_SlotDataAvailable() {
-	UE_LOG(LogApSchematicPatcherSubsystem, Display, TEXT("AApSchematicPatcherSubsystem::OnRep_SlotDataAvailable()"));
-
-	slotDataSubsystemAvailable = true;
-
-	TryInitialize();
-}*/
-
 void AApSchematicPatcherSubsystem::TryInitialize() {
 	UE_LOG(LogApSchematicPatcherSubsystem, Display, TEXT("AApSchematicPatcherSubsystem::TryInitialize()"));
 
@@ -99,10 +94,6 @@ void AApSchematicPatcherSubsystem::TryInitialize() {
 	if (connectionInfo) //sometimes they are already avaialble before this subsystem is avaiable itzelf
 		connectionInfoSubsustemAvailable = true;
 
-	//slotDataSubsystem = AApServerSlotDataSubsystem::Get(world);
-	//if (slotDataSubsystem) //sometimes they are already avaialble before this subsystem is avaiable itzelf
-	//	slotDataSubsystemAvailable = true;
-
 	if (!HasAuthority() && (!baseGameSubsystemsAvailable || !connectionInfoSubsustemAvailable))
 		return;
 
@@ -111,7 +102,6 @@ void AApSchematicPatcherSubsystem::TryInitialize() {
 	contentLibSubsystem = world->GetGameInstance()->GetSubsystem<UContentLibSubsystem>();
 	fgcheck(contentLibSubsystem)
 	fgcheck(connectionInfo);
-	//fgcheck(slotDataSubsystem);
 	mappingSubsystem = AApMappingsSubsystem::Get(world);
 	fgcheck(mappingSubsystem)
 	RManager = AFGResearchManager::Get(world);
@@ -185,9 +175,48 @@ void AApSchematicPatcherSubsystem::Server_SetItemInfoPerMilestone(int currentPla
 
 	replicatedMilestones = milestonesToReplicate;
 
-	MARK_PROPERTY_DIRTY_FROM_NAME(AApSchematicPatcherSubsystem, replicatedItemInfos, this);
+	MARK_PROPERTY_DIRTY_FROM_NAME(AApSchematicPatcherSubsystem, replicatedMilestones, this);
 
 	OnRep_MilestonesReplicated();
+}
+
+void AApSchematicPatcherSubsystem::Server_SetSlotData(const AApServerSlotDataSubsystem* slotDataSubsystem)
+{
+	if (!HasAuthority())
+		return;
+
+	TArray<FApReplicatedHubLayoutEntry> milestoneCosts;
+	
+	for (int tier = 0; tier < slotDataSubsystem->GetHubLayout().Num(); tier++) {
+		for (int milestone = 0; milestone < slotDataSubsystem->GetHubLayout()[tier].Num(); milestone++) {
+			for (const TPair<int64, int>& milestoneCost : slotDataSubsystem->GetHubLayout()[tier][milestone]) {
+				int64 itemId = milestoneCost.Key;
+				int amount = milestoneCost.Value;
+
+				milestoneCosts.Add(FApReplicatedHubLayoutEntry(tier, milestone, itemId, amount));
+			}
+		}
+	}
+
+	TArray<FApReplicatedCostAmount> explorationGoalCosts;
+
+	for (const TPair<int64, int>& milestoneCost : slotDataSubsystem->GetExplorationGoalCosts())
+	{
+		explorationGoalCosts.Add(FApReplicatedCostAmount(milestoneCost.Key, milestoneCost.Value));
+	}
+
+	FApReplicatedSlotData slotDataToReplicate;
+	slotDataToReplicate.RequireAllGoals = slotDataSubsystem->RequireAllGoals();
+	slotDataToReplicate.IsExplorationGoalEnabled = slotDataSubsystem->IsExplorationGoalEnabled();
+	slotDataToReplicate.IsFicsmasGoalEnabled = slotDataSubsystem->IsFicsmasGoalEnabled();
+	slotDataToReplicate.ReplicatedExplorationGoalCosts = explorationGoalCosts;
+	slotDataToReplicate.ReplicatedMilestoneCosts = milestoneCosts;
+
+	replicatedSlotData = slotDataToReplicate;
+
+	MARK_PROPERTY_DIRTY_FROM_NAME(AApSchematicPatcherSubsystem, replicatedSlotData, this);
+
+	OnRep_SlotDataReplicated();
 }
 
 TArray<FApReplicatedItemInfo> AApSchematicPatcherSubsystem::MakeReplicateable(int currentPlayerId, const TArray<FApNetworkItem>& itemInfo) {
@@ -204,7 +233,7 @@ TArray<FApReplicatedItemInfo> AApSchematicPatcherSubsystem::MakeReplicateable(in
 	return itemsToReplicate;
 }
 
-void AApSchematicPatcherSubsystem::Server_Collect(TSet<int64> locations) {
+void AApSchematicPatcherSubsystem::Server_Collect(const TSet<int64>& locations) {
 	if (!HasAuthority())
 		return;
 
@@ -226,6 +255,13 @@ void AApSchematicPatcherSubsystem::OnRep_MilestonesReplicated() {
 
 void AApSchematicPatcherSubsystem::OnRep_StarterRecipesReplicated() {
 	receivedStarterRecipes = true;
+}
+
+void AApSchematicPatcherSubsystem::OnRep_SlotDataReplicated()
+{
+	ReconstructHubLayout();
+
+	receivedSlotData = true;
 }
 
 void AApSchematicPatcherSubsystem::OnRep_CollectedLocationsReplicated() {
@@ -308,10 +344,10 @@ void AApSchematicPatcherSubsystem::InitializeSchematicsBasedOnScoutedData() {
 					}
 				}
 
-				InitializeHubSchematic(schematic, itemsPerMilestone[tier][milestone], slotDataSubsystem->GetCostsForMilestone(tier, milestone));
+				InitializeHubSchematic(schematic, itemsPerMilestone[tier][milestone], GetCostsForMilestone(tier, milestone));
 			} else {
 				// I dont think this should ever happen, maybe we should yeet here
-				InitializeHubSchematic(schematic, TArray<FApReplicatedItemInfo>(), slotDataSubsystem->GetCostsForMilestone(tier, milestone));
+				InitializeHubSchematic(schematic, TArray<FApReplicatedItemInfo>(), GetCostsForMilestone(tier, milestone));
 			}
 		}
 	}
@@ -385,11 +421,12 @@ void AApSchematicPatcherSubsystem::SetHandcraftable(TSubclassOf<UFGRecipe> recip
 void AApSchematicPatcherSubsystem::InitializeExplorationGoal() {
 	TArray<FContentLib_UnlockInfoOnly> unlocks;
 
-	if (slotDataSubsystem->IsExplorationGoalEnabled()) {
+
+	if (replicatedSlotData.IsExplorationGoalEnabled) {
 		FContentLib_UnlockInfoOnly unlock;
 		unlock.mUnlockName = FText::FromString("Exploration Goal");
 
-		if (!slotDataSubsystem->RequireAllGoals())
+		if (!replicatedSlotData.RequireAllGoals)
 			unlock.mUnlockDescription = FText::FromString("This will unlock your Exploration Goal which will be enough to finish this world.");
 		else
 			unlock.mUnlockDescription = FText::FromString("This will unlock your Exploration Goal which is part of the goals to finish this world.");
@@ -401,10 +438,15 @@ void AApSchematicPatcherSubsystem::InitializeExplorationGoal() {
 		unlocks.Add(unlock);
 	}
 
-	InitializeHubSchematic(explorationGoalSchematic, unlocks, slotDataSubsystem->GetExplorationGoalCosts());
+	TMap<int64, int> costs;
+	for (const FApReplicatedCostAmount& replicatedCost : replicatedSlotData.ReplicatedExplorationGoalCosts)
+		costs.Add(replicatedCost.GetItemId(), replicatedCost.GetAmount());
+
+	InitializeHubSchematic(explorationGoalSchematic, unlocks, costs);
 }
 
-void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchematic> factorySchematic, const TArray<FApReplicatedItemInfo>& items, const TMap<int64, int>& costs) {
+void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchematic> factorySchematic, const TArray<FApReplicatedItemInfo>& items, const TMap<int64, int>& costs) const
+{
 	TArray<FContentLib_UnlockInfoOnly> unlocks;
 
 	for (const FApReplicatedItemInfo& item : items)
@@ -413,7 +455,8 @@ void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchemat
 	InitializeHubSchematic(factorySchematic, unlocks, costs);
 }
 
-void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchematic> factorySchematic, const TArray<FContentLib_UnlockInfoOnly>& unlocks, const TMap<int64, int>&costs) {
+void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchematic> factorySchematic, const TArray<FContentLib_UnlockInfoOnly>& unlocks, const TMap<int64, int>&costs) const
+{
 	FContentLib_Schematic schematic = FContentLib_Schematic();
 
 	TMap<FString, int> costsByClassName;
@@ -425,7 +468,7 @@ void AApSchematicPatcherSubsystem::InitializeHubSchematic(TSubclassOf<UFGSchemat
 
 	schematic.Cost = costsByClassName;
 
-	//got to clear entries from previus saves
+	//got to clear entries from previous saves
 	UFGSchematic* factorySchematicCDO = Cast<UFGSchematic>(factorySchematic->GetDefaultObject());
 	factorySchematicCDO->mUnlocks.Empty();
 
@@ -468,7 +511,8 @@ void AApSchematicPatcherSubsystem::InitializaSchematicForItem(TSubclassOf<UFGSch
 	}
 }
 
-FContentLib_UnlockInfoOnly AApSchematicPatcherSubsystem::CreateUnlockInfoOnly(const FApReplicatedItemInfo& item) {
+FContentLib_UnlockInfoOnly AApSchematicPatcherSubsystem::CreateUnlockInfoOnly(const FApReplicatedItemInfo& item) const
+{
 	int flags = item.GetFlags();
 	FFormatNamedArguments Args;
 	if (flags == 0b001) {
@@ -695,6 +739,40 @@ void AApSchematicPatcherSubsystem::Client_Collect(UFGUnlock* unlock, bool isLoca
 		if (!isLocalItem) {
 			unlockInfo->mUnlockName = FText::Format(LOCTEXT("Collected", "Collected: {0}"), unlockInfo->mUnlockName);
 			unlockInfo->mUnlockIconBig = collectedIcon;
+		}
+	}
+}
+
+const TMap<int64, int>& AApSchematicPatcherSubsystem::GetCostsForMilestone(int tier, int milestone)
+{
+	int8 correctedTier = tier - 1;
+	int8 correctedMilestone = milestone - 1;
+
+	fgcheck(correctedTier >= 0);
+	fgcheck(correctedMilestone >= 0);
+
+	if ((correctedTier <= (hubLayout.Num() - 1)) && (correctedMilestone <= (hubLayout[correctedTier].Num() - 1))) {
+		return hubLayout[correctedTier][correctedMilestone];
+	}
+
+	static const TMap<int64, int> EmptyMap;
+	return EmptyMap;
+}
+
+void AApSchematicPatcherSubsystem::ReconstructHubLayout() {
+	//reconstruct hubLayout based on saved HubCostEntries
+	if (!replicatedSlotData.ReplicatedMilestoneCosts.IsEmpty()) {
+		for (const FApReplicatedHubLayoutEntry& hubCostEntry : replicatedSlotData.ReplicatedMilestoneCosts) {
+			int tier = hubCostEntry.GetTier();
+			int milestone = hubCostEntry.GetMilestone();
+
+			if ((hubLayout.Num() - 1) < tier)
+				hubLayout.Add(TArray<TMap<int64, int>>());
+
+			if ((hubLayout[tier].Num() - 1) < milestone)
+				hubLayout[tier].Add(TMap<int64, int>());
+
+			hubLayout[tier][milestone].Add(hubCostEntry.GetItemId(), hubCostEntry.GetAmount());
 		}
 	}
 }

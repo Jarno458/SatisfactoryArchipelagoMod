@@ -1,5 +1,7 @@
 #include "Subsystem/ApGoalSubsystem.h"
 #include "FGGamePhase.h"
+#include "FGGameState.h"
+#include "Net/UnrealNetwork.h"
 #include "Patching/NativeHookManager.h"
 #include "Subsystem/SubsystemActorManager.h"
 
@@ -8,7 +10,7 @@ AApGoalSubsystem::AApGoalSubsystem() : Super() {
 	PrimaryActorTick.bStartWithTickEnabled = true;
 	PrimaryActorTick.TickInterval = 1.0f;
 
-	ReplicationPolicy = ESubsystemReplicationPolicy::SpawnOnServer;
+	ReplicationPolicy = ESubsystemReplicationPolicy::SpawnOnServer_Replicate;
 }
 
 AApGoalSubsystem* AApGoalSubsystem::Get(UWorld* world) {
@@ -18,7 +20,7 @@ AApGoalSubsystem* AApGoalSubsystem::Get(UWorld* world) {
 	return SubsystemActorManager->GetSubsystemActor<AApGoalSubsystem>();
 }
 
-AApGoalSubsystem* AApGoalSubsystem::Get(class UObject* worldContext) {
+AApGoalSubsystem* AApGoalSubsystem::Get(UObject* worldContext) {
 	UWorld* world = GEngine->GetWorldFromContextObject(worldContext, EGetWorldErrorMode::Assert);
 
 	return Get(world);
@@ -27,29 +29,40 @@ AApGoalSubsystem* AApGoalSubsystem::Get(class UObject* worldContext) {
 void AApGoalSubsystem::BeginPlay() {
 	Super::BeginPlay();
 
-	UWorld* world = GetWorld();
-	fgcheck(world != nullptr);
-
-	phaseManager = AFGGamePhaseManager::Get(world);
-	resourceSinkSubsystem = AFGResourceSinkSubsystem::Get(world);
-	schematicManager = AFGSchematicManager::Get(world);
-
-	ap = AApSubsystem::Get(world);
-	connectionInfoSubsystem = AApConnectionInfoSubsystem::Get(world);
-	slotData = AApServerSlotDataSubsystem::Get(world);
-
-	AApSchematicPatcherSubsystem* schematicPatcher = AApSchematicPatcherSubsystem::Get(world);
-	explorationGoalSchematic = schematicPatcher->GetExplorationSchematic();
-	finalFicsmasSchematic = schematicPatcher->GetFinalFicsmasSchematic();
-
 	countdownStartedTime = FDateTime::MinValue();
 
-	if (!hooksInitialized && !WITH_EDITOR) {
-		hookHandler = SUBSCRIBE_METHOD_AFTER(AFGResourceSinkSubsystem::CalculateAccumulatedPointsPastInterval, [this](AFGResourceSinkSubsystem* self) {
-			UpdateTotalRemainingPointHistory();
-		});
+	UWorld* world = GetWorld();
+	fgcheck(world != nullptr)
 
-		hooksInitialized = true;
+	if (HasAuthority()) {
+		phaseManager = AFGGamePhaseManager::Get(world);
+		schematicManager = AFGSchematicManager::Get(world);
+		resourceSinkSubsystem = AFGResourceSinkSubsystem::Get(world);
+
+		AApSchematicPatcherSubsystem* schematicPatcher = AApSchematicPatcherSubsystem::Get(world);
+		explorationGoalSchematic = schematicPatcher->GetExplorationSchematic();
+		finalFicsmasSchematic = schematicPatcher->GetFinalFicsmasSchematic();
+
+		if (!hooksInitialized && !WITH_EDITOR) {
+			hookHandler = SUBSCRIBE_METHOD_AFTER(AFGResourceSinkSubsystem::CalculateAccumulatedPointsPastInterval, [this](AFGResourceSinkSubsystem* self) {
+				UpdateTotalRemainingPointHistory();
+			});
+
+			hooksInitialized = true;
+		}
+
+		TryInitializeClientSubsystems();
+	} else {
+		if (AFGGameState* factoryGameState = Cast<AFGGameState>(world->GetGameState())) {
+			factoryGameState->mOnClientSubsystemsValid.AddDynamic(this, &AApGoalSubsystem::OnBaseGameSubsystemsAvailable);
+
+			if (factoryGameState->AreClientSubsystemsValid()) {
+				OnBaseGameSubsystemsAvailable();
+			}
+		}
+		else {
+			UE_LOG(LogApSchematicPatcherSubsystem, Fatal, TEXT("AApGoalSubsystem::BeginPlay() client failed to get AFGGameState*"));
+		}
 	}
 }
 
@@ -58,58 +71,116 @@ void AApGoalSubsystem::EndPlay(const EEndPlayReason::Type endPlayReason) {
 		UNSUBSCRIBE_METHOD(AFGResourceSinkSubsystem::CalculateAccumulatedPointsPastInterval, hookHandler);
 }
 
+void AApGoalSubsystem::TryInitializeClientSubsystems() {
+	if (IsValid(resourceSinkSubsystem))
+		return;
+
+	resourceSinkSubsystem = AFGResourceSinkSubsystem::Get(GetWorld());
+}
+
+void AApGoalSubsystem::OnBaseGameSubsystemsAvailable() {
+	TryInitializeClientSubsystems();
+}
+
+void AApGoalSubsystem::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(AApGoalSubsystem, ReplicatedGoals);
+	DOREPLIFETIME(AApGoalSubsystem, countdownStartedTime);
+}
+
 void AApGoalSubsystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
 
-	if (connectionInfoSubsystem->GetConnectionState() != EApConnectionState::Connected
-		|| !slotData->HasLoadedSlotData())
+	if (!HasAuthority())
+	{
+		SetActorTickEnabled(false);
 		return;
+	}
+	
+	if (isInitilized)
+	{
+		UpdateResourceSinkPerMinuteGoal();
 
-	if (!isInitilized) {
+		if (hasSentGoal)
+			return;
+
+		if (AreGoalsCompleted()) {
+			AApConnectionInfoSubsystem* connectionInfoSubsystem = AApConnectionInfoSubsystem::Get(GetWorld());
+
+			if (connectionInfoSubsystem->GetConnectionState() != EApConnectionState::Connected)
+			{
+				UE_LOG(LogApSubsystem, Display, TEXT("goal re completed but we are not connected to the to server"));
+			}
+			else
+			{
+				AApSubsystem* ap = AApSubsystem::Get(GetWorld());
+				ap->MarkGameAsDone();
+			}
+
+			hasSentGoal = true;
+		}
+	}
+	else
+	{
+		if (!ReplicatedGoals.IsInitialized())
+		{
+			AApServerSlotDataSubsystem* serverSlotData = AApServerSlotDataSubsystem::Get(GetWorld());
+			AApConnectionInfoSubsystem* connectionInfoSubsystem = AApConnectionInfoSubsystem::Get(GetWorld());
+
+			if (connectionInfoSubsystem->GetConnectionState() != EApConnectionState::Connected || !serverSlotData->HasLoadedSlotData())
+				return;
+
+			FApReplicatedGoalSelection goalSettings(
+				serverSlotData->RequireAllGoals(),
+				serverSlotData->IsSpaceElevatorGoalEnabled(),
+				serverSlotData->IsResourceSinkGoalEnabled(),
+				serverSlotData->IsResourceSinkPerMinuteGoalEnabled(),
+				serverSlotData->IsExplorationGoalEnabled(),
+				serverSlotData->IsFicsmasGoalEnabled(),
+				serverSlotData->GetFinalSpaceElevatorTier(),
+				serverSlotData->GetFinalResourceSinkPoints(),
+				serverSlotData->GetPerMinuteResourceSinkPoints()
+			);
+
+			ReplicatedGoals = goalSettings;
+		}
+
 		InitializeTotalRemainingPointHistory();
 
 		isInitilized = true;
 	}
-
-	UpdateResourceSinkPerMinuteGoal();
-
-	if (hasSentGoal)
-		return;
-
-	if (AreGoalsCompleted()) {
-		UE_LOG(LogApSubsystem, Display, TEXT("Sending goal completion to server"));
-
-		ap->MarkGameAsDone();
-
-		hasSentGoal = true;
-	}
 }
 
-TArray<FApGraphInfo> AApGoalSubsystem::GetResourceSinkGoalGraphs() {
+TArray<FApGraphInfo> AApGoalSubsystem::GetResourceSinkGoalGraphs() const {
 	const FLinearColor perMinuteOnTrackColor(0, 0.5f, 0);
 	const FLinearColor completedColor(0, 0.9f, 0);
 	const FLinearColor perMinuteColor(0.9f, 0, 0.2f);
 	const FLinearColor totalColor(0.1f, 0, 0.9f);
 
+	if (!IsValid(resourceSinkSubsystem))
+		return TArray<FApGraphInfo>();
+
 	TArray<FApGraphInfo> graphs;
 
-	if (slotData->IsResourceSinkPerMinuteGoalEnabled()) {
+	if (ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled()) {
 		FApGraphInfo resourceSinkPerMinuteThresholdGraph;
 		FString remaining;
 
-		if (hasCompletedResourceSinkPerMinute)
+		if (ReplicatedGoals.GetResourceSinkPerMinuteCompleted())
 			remaining = TEXT("done");
 		else
 			remaining = GetPerMinuteSinkGoalRemainingTime().ToString(TEXT("%m:%s")).RightChop(1);
-		
+
 		resourceSinkPerMinuteThresholdGraph.Id = FString(TEXT("RSPMG"));
 		resourceSinkPerMinuteThresholdGraph.DisplayName = FText::FromString(FString::Format(TEXT("P/Min Goal ({0})"), { *remaining }));
 		resourceSinkPerMinuteThresholdGraph.Suffix = FText::FromString(TEXT("p/min"));
 		resourceSinkPerMinuteThresholdGraph.FullName = FText::FromString(TEXT("ResourceSink points per minute Threshold"));
-		resourceSinkPerMinuteThresholdGraph.Description = 
+		resourceSinkPerMinuteThresholdGraph.Description =
 			FText::FromString(TEXT("Maintain your standard points above this line for 10 minutes to complete your ResourceSink points per minute goal"));
 
-		if (hasCompletedResourceSinkPerMinute)
+		if (ReplicatedGoals.GetResourceSinkPerMinuteCompleted())
 			resourceSinkPerMinuteThresholdGraph.Color = completedColor;
 		else if (countdownStartedTime.GetYear() > 2000)
 			resourceSinkPerMinuteThresholdGraph.Color = perMinuteOnTrackColor;
@@ -118,13 +189,13 @@ TArray<FApGraphInfo> AApGoalSubsystem::GetResourceSinkGoalGraphs() {
 
 		resourceSinkPerMinuteThresholdGraph.DataPoints.SetNum(resourceSinkSubsystem->mGlobalHistorySize);
 		for (int i = 0; i < resourceSinkPerMinuteThresholdGraph.DataPoints.Num(); i++) {
-			resourceSinkPerMinuteThresholdGraph.DataPoints[i] = slotData->GetPerMinuteResourceSinkPoints();
+			resourceSinkPerMinuteThresholdGraph.DataPoints[i] = ReplicatedGoals.GePerMinuteResourceSinkThreshold();
 		}
 
 		graphs.Add(resourceSinkPerMinuteThresholdGraph);
 	}
 
-	if (slotData->IsResourceSinkGoalEnabled()) {
+	if (ReplicatedGoals.IsResourceSinkGoalEnabled()) {
 		FApGraphInfo totalResourceSinkGoal;
 
 		totalResourceSinkGoal.Id = FString(TEXT("TPG"));
@@ -149,19 +220,16 @@ TArray<FApGraphInfo> AApGoalSubsystem::GetResourceSinkGoalGraphs() {
 	return graphs;
 }
 
-int AApGoalSubsystem::GetRemainingSecondsForResourceSinkPerMinuteGoal() {
+int AApGoalSubsystem::GetRemainingSecondsForResourceSinkPerMinuteGoal() const {
 	return GetPerMinuteSinkGoalRemainingTime().GetTotalSeconds();
 }
 
-int AApGoalSubsystem::GetTotalSecondsForResourceSinkPerMinuteGoal() {
+int AApGoalSubsystem::GetTotalSecondsForResourceSinkPerMinuteGoal() const {
 	return totalResourceSinkPerMinuteDuration.GetTotalSeconds();
 }
 
 void AApGoalSubsystem::UpdateResourceSinkPerMinuteGoal() {
-	if (!slotData->IsResourceSinkPerMinuteGoalEnabled())
-		return;
-
-	if (hasCompletedResourceSinkPerMinute)
+	if (!ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() || ReplicatedGoals.GetResourceSinkPerMinuteCompleted())
 		return;
 
 	int currentPointsPerMinute = 0;
@@ -169,12 +237,17 @@ void AApGoalSubsystem::UpdateResourceSinkPerMinuteGoal() {
 	if (!standartPointHistory.IsEmpty())
 		currentPointsPerMinute = standartPointHistory[standartPointHistory.Num() - 1];
 
-	if (currentPointsPerMinute > slotData->GetPerMinuteResourceSinkPoints()) {
-		if (countdownStartedTime.GetYear() < 2000) {
+	if (currentPointsPerMinute < 0)
+		currentPointsPerMinute = 0;
+
+	uint32 unsignedCurrentPoints = static_cast<uint32>(currentPointsPerMinute);
+
+	if (unsignedCurrentPoints > ReplicatedGoals.GePerMinuteResourceSinkThreshold()) {
+		if (!IsResourceSinkPerMinuteCountdownStarted()) {
 			countdownStartedTime = FDateTime::UtcNow();
 		}
 		else if (GetPerMinuteSinkGoalRemainingTime().GetTicks() <= 0) {
-			hasCompletedResourceSinkPerMinute = true;
+			ReplicatedGoals.SetResourceSinkPerMinuteCompleted();
 		}
 	}
 	else {
@@ -202,55 +275,79 @@ void AApGoalSubsystem::UpdateTotalRemainingPointHistory() {
 
 int64 AApGoalSubsystem::GetTotalRemainingPoints() const {
 	int64 totalSinkPoints = resourceSinkSubsystem->GetNumTotalPoints(EResourceSinkTrack::RST_Default);
-	int64 finalSinkPoints = slotData->GetFinalResourceSinkPoints();
+	int64 finalSinkPoints = ReplicatedGoals.GetFinalResourceSinkPoints();
 
-	int64 remaining = finalSinkPoints - totalSinkPoints;
-	if (remaining < 0)
-		remaining = 0;
+	int64 remainingTotalResourcePointsToSink = finalSinkPoints - totalSinkPoints;
+	if (remainingTotalResourcePointsToSink < 0)
+		remainingTotalResourcePointsToSink = 0;
 
-	return remaining;
+	return remainingTotalResourcePointsToSink;
 }
 
 bool AApGoalSubsystem::AreGoalsCompleted() {
-	if (slotData->RequireAllGoals())
-		return   (!slotData->IsSpaceElevatorGoalEnabled() || CheckSpaceElevatorGoal())
-				&& (!slotData->IsResourceSinkGoalEnabled() || CheckResourceSinkPointsGoal())
-				&& (!slotData->IsResourceSinkPerMinuteGoalEnabled() || CheckResourceSinkPointPerMinuteGoal())
-				&& (!slotData->IsExplorationGoalEnabled() || CheckExplorationGoal())
-				&& (!slotData->IsFicsmasGoalEnabled() || CheckFicsmasGoal());
+	if (ReplicatedGoals.RequireAllGoals())
+		return   (!ReplicatedGoals.IsSpaceElevatorGoalEnabled() || CheckSpaceElevatorGoal())
+		&& (!ReplicatedGoals.IsResourceSinkGoalEnabled() || CheckResourceSinkPointsGoal())
+		&& (!ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() || CheckResourceSinkPointPerMinuteGoal())
+		&& (!ReplicatedGoals.IsExplorationGoalEnabled() || CheckExplorationGoal())
+		&& (!ReplicatedGoals.IsFicsmasGoalEnabled() || CheckFicsmasGoal());
 	else
-		return   (slotData->IsSpaceElevatorGoalEnabled() && CheckSpaceElevatorGoal())
-				|| (slotData->IsResourceSinkGoalEnabled() && CheckResourceSinkPointsGoal())
-				|| (slotData->IsResourceSinkPerMinuteGoalEnabled() && CheckResourceSinkPointPerMinuteGoal())
-				|| (slotData->IsExplorationGoalEnabled() && CheckExplorationGoal())
-				|| (slotData->IsFicsmasGoalEnabled() && CheckFicsmasGoal());
+		return   (ReplicatedGoals.IsSpaceElevatorGoalEnabled() && CheckSpaceElevatorGoal())
+		|| (ReplicatedGoals.IsResourceSinkGoalEnabled() && CheckResourceSinkPointsGoal())
+		|| (ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() && CheckResourceSinkPointPerMinuteGoal())
+		|| (ReplicatedGoals.IsExplorationGoalEnabled() && CheckExplorationGoal())
+		|| (ReplicatedGoals.IsFicsmasGoalEnabled() && CheckFicsmasGoal());
 }
 
-bool AApGoalSubsystem::CheckSpaceElevatorGoal() const {
-	return phaseManager->GetCurrentGamePhase()->mGamePhase >= slotData->GetFinalSpaceElevatorTier();
+bool AApGoalSubsystem::CheckSpaceElevatorGoal() {
+	if (ReplicatedGoals.GetSpaceElevatorCompleted())
+		return true;
+
+	if (phaseManager->GetCurrentGamePhase()->mGamePhase >= ReplicatedGoals.GetFinalSpaceElevatorTier())
+		ReplicatedGoals.SetSpaceElevatorCompleted();
+
+	return ReplicatedGoals.GetSpaceElevatorCompleted();
 }
 
-bool AApGoalSubsystem::CheckResourceSinkPointsGoal() const {
-	return resourceSinkSubsystem->GetNumTotalPoints(EResourceSinkTrack::RST_Default) >= slotData->GetFinalResourceSinkPoints();
+bool AApGoalSubsystem::CheckResourceSinkPointsGoal() {
+	if (ReplicatedGoals.GetResourceSinkCompleted())
+		return true;
+
+	if (resourceSinkSubsystem->GetNumTotalPoints(EResourceSinkTrack::RST_Default) >= ReplicatedGoals.GetFinalResourceSinkPoints())
+		ReplicatedGoals.SetResourceSinkCompleted();
+
+	return ReplicatedGoals.GetResourceSinkCompleted();
 }
 
 bool AApGoalSubsystem::CheckResourceSinkPointPerMinuteGoal() const {
-	return hasCompletedResourceSinkPerMinute;
+	return ReplicatedGoals.GetResourceSinkPerMinuteCompleted();
 }
 
-bool AApGoalSubsystem::CheckExplorationGoal() const {
-	return schematicManager->IsSchematicPurchased(explorationGoalSchematic);
+bool AApGoalSubsystem::CheckExplorationGoal() {
+	if (ReplicatedGoals.GetExplorationCompleted())
+		return true;
+
+	if (schematicManager->IsSchematicPurchased(explorationGoalSchematic))
+		ReplicatedGoals.SetExplorationCompleted();
+
+	return ReplicatedGoals.GetExplorationCompleted();
 }
 
-bool AApGoalSubsystem::CheckFicsmasGoal() const {
-	return schematicManager->IsSchematicPurchased(finalFicsmasSchematic);
+bool AApGoalSubsystem::CheckFicsmasGoal() {
+	if (ReplicatedGoals.GetFicsmasCompleted())
+		return true;
+
+	if (schematicManager->IsSchematicPurchased(finalFicsmasSchematic))
+		ReplicatedGoals.SetFicsmasCompleted();
+
+	return ReplicatedGoals.GetFicsmasCompleted();
 }
 
 FTimespan AApGoalSubsystem::GetPerMinuteSinkGoalRemainingTime() const {
-	if (countdownStartedTime.GetYear() < 2000) {
+	if (!IsResourceSinkPerMinuteCountdownStarted()) {
 		return totalResourceSinkPerMinuteDuration;
 	}
-	
+
 	return totalResourceSinkPerMinuteDuration - (FDateTime::UtcNow() - countdownStartedTime);
 }
 
@@ -263,6 +360,6 @@ void AApGoalSubsystem::PostLoadGame_Implementation(int32 saveVersion, int32 game
 
 	if (remainingSecondsForPerMinuteGoal >= totalSeconds)
 		countdownStartedTime = FDateTime::MinValue();
-	else 
+	else
 		countdownStartedTime = FDateTime(FDateTime::UtcNow().GetTicks() - FTimespan(0, 0, remainingSecondsForPerMinuteGoal).GetTicks());
 }

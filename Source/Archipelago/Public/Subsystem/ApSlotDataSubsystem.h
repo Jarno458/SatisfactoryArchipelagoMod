@@ -23,8 +23,8 @@ struct ARCHIPELAGO_API FApReplicatedHubLayoutEntry
 	GENERATED_BODY()
 public:
 	// Value constructor
-	FApReplicatedHubLayoutEntry(int tier, int milestone, int64 itemId, uint32 amount)
-		//current format <tier:4>,<milestone:4>,<itemId:24>,<amount:20>
+	FApReplicatedHubLayoutEntry(uint8 tier, uint8 milestone, int64 itemId, uint32 amount)
+		//current format <unused:12>,<tier:4>,<milestone:4>,<itemId:24>,<amount:20>
 		: data(
 			  (((uint64)tier) << 48) 
 			| (((uint64)milestone) << 44) 
@@ -149,7 +149,7 @@ public:
 	AApServerSlotDataSubsystem();
 
 	virtual void BeginPlay() override;
-	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	//virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	// Begin IFGSaveInterface
 	virtual void PreSaveGame_Implementation(int32 saveVersion, int32 gameVersion) override {};
@@ -176,20 +176,22 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure)
 	FORCEINLINE FText GetLastError() const { return lastError; };
 
-	UFUNCTION(BlueprintCallable, BlueprintPure)
-	const TMap<int64, int> GetCostsForMilestone(int tier, int milestone);
+	//UFUNCTION(BlueprintCallable, BlueprintPure)
+	//const TMap<int64, int>& GetCostsForMilestone(int tier, int milestone) const;
 
 	UFUNCTION(BlueprintCallable, BlueprintPure)
-	const TMap<int64, int> GetExplorationGoalCosts();
+	TMap<int64, int> GetExplorationGoalCosts() const;
 
-	UFUNCTION(BlueprintCallable, BlueprintPure)
-	int GetNumberOfHubTiers();
+	//UFUNCTION(BlueprintCallable, BlueprintPure)
+	//int GetNumberOfHubTiers() const;
 
-	UFUNCTION(BlueprintCallable, BlueprintPure)
-	int GetNumberOfMilestonesForTier(int tier);
+	//UFUNCTION(BlueprintCallable, BlueprintPure)
+	//int GetNumberOfMilestonesForTier(int tier) const;
 
-	UFUNCTION(BlueprintCallable, BlueprintPure)
-	TArray<int64> GetStarterRecipeIds();
+	//UFUNCTION(BlueprintCallable, BlueprintPure)
+	//TArray<int64> GetStarterRecipeIds() const;
+
+	const TArray<TArray<TMap<int64, int>>>& GetHubLayout() const { return hubLayout; }
 
 public:
 	UPROPERTY(BlueprintReadOnly, SaveGame)
@@ -205,16 +207,17 @@ public:
 	UPROPERTY(BlueprintReadOnly, SaveGame)
 	bool DeathLink;
 
-	UPROPERTY(BlueprintReadOnly, SaveGame, Replicated)
+	UPROPERTY(BlueprintReadOnly, SaveGame)
 	TArray<int64> starterRecipeIds;
 
 private:
-	UPROPERTY(SaveGame/*, ReplicatedUsing = ReconstructHubLayout*/)
-	TArray<FApReplicatedHubLayoutEntry> hubCostEntriesReplicated;
-	TArray<TArray<TMap<int64, int>>> hubLayout; //build based on hubCostEntries
+	//There values are nolnoger replicated, but still moved to an array to be rebuild to/from savegames
+	UPROPERTY(SaveGame)
+	TArray<FApReplicatedHubLayoutEntry> hubCostEntriesReplicated; //TODO Rename will break loading older saves
+	TArray<TArray<TMap<int64, int>>> hubLayout; //build based on hubCostEntriesReplicated
 
-	UPROPERTY(SaveGame/*, ReplicatedUsing = ReconstructExplorationCost*/)
-	TArray<FApReplicatedCostAmount> replicatedExplorationCost;
+	UPROPERTY(SaveGame)
+	TArray<FApReplicatedCostAmount> replicatedExplorationCost; //TODO Rename will break loading older saves
 	TMap<int64, int> explorationCosts; //build based on replicatedExplorationCost
 
 	bool hasLoadedSlotData;
@@ -222,7 +225,7 @@ private:
 	EApSlotDataState slotDataState = EApSlotDataState::NotLoaded;
 	FText lastError;
 
-	UPROPERTY(SaveGame, Replicated)
+	UPROPERTY(SaveGame)
 	FApGoals Goals;
 
 public:
@@ -256,9 +259,7 @@ public:
 private:
 	EApSlotDataState TryLoadSlotDataFromServer(FString json);
 
-	//UFUNCTION() //required for event hookup
-	//void ReconstructHubLayout();
+	void ReconstructHubLayout();
 
-	//UFUNCTION() //required for event hookup
-	//void ReconstructExplorationCost();
+	void ReconstructExplorationCost();
 };

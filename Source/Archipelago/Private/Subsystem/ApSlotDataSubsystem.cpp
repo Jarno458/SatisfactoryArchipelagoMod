@@ -4,6 +4,8 @@
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Logging/StructuredLog.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Subsystem/SubsystemActorManager.h"
 
 DEFINE_LOG_CATEGORY(LogApSlotDataSubsystem);
@@ -29,18 +31,6 @@ AApServerSlotDataSubsystem* AApServerSlotDataSubsystem::Get(UWorld* world) {
 	fgcheck(SubsystemActorManager);
 
 	return SubsystemActorManager->GetSubsystemActor<AApServerSlotDataSubsystem>();
-}
-
-void AApServerSlotDataSubsystem::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const {
-	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-	FDoRepLifetimeParams replicationParams;
-	replicationParams.bIsPushBased = true;
-
-	DOREPLIFETIME_WITH_PARAMS_FAST(AApServerSlotDataSubsystem, hubCostEntriesReplicated, replicationParams);
-	DOREPLIFETIME_WITH_PARAMS_FAST(AApServerSlotDataSubsystem, replicatedExplorationCost, replicationParams);
-	DOREPLIFETIME_WITH_PARAMS_FAST(AApServerSlotDataSubsystem, starterRecipeIds, replicationParams);
-	DOREPLIFETIME(AApServerSlotDataSubsystem, Goals);
 }
 
 void AApServerSlotDataSubsystem::BeginPlay() {
@@ -135,7 +125,6 @@ EApSlotDataState AApServerSlotDataSubsystem::TryLoadSlotDataFromServer(FString s
 		tierNumber++;
 	}
 	hubCostEntriesReplicated = parsedHubCostEntries;
-	MARK_PROPERTY_DIRTY_FROM_NAME(AApServerSlotDataSubsystem, hubCostEntriesReplicated, this);
 	ReconstructHubLayout();
 
 	TArray<FApReplicatedCostAmount> parsedExplorationCosts;
@@ -147,7 +136,6 @@ EApSlotDataState AApServerSlotDataSubsystem::TryLoadSlotDataFromServer(FString s
 		parsedExplorationCosts.Add(FApReplicatedCostAmount(itemId, amount));
 	}
 	replicatedExplorationCost = parsedExplorationCosts;
-	MARK_PROPERTY_DIRTY_FROM_NAME(AApServerSlotDataSubsystem, replicatedExplorationCost, this);
 	ReconstructExplorationCost();
 
 	TSharedPtr<FJsonObject> options = dataJson->GetObjectField(TEXT("Options"));
@@ -160,7 +148,6 @@ EApSlotDataState AApServerSlotDataSubsystem::TryLoadSlotDataFromServer(FString s
 		starting_items_array[i]->TryGetNumber(itemId);
 		starterRecipeIds[i] = itemId;
 	}
-	MARK_PROPERTY_DIRTY_FROM_NAME(AApServerSlotDataSubsystem, starterRecipeIds, this);
 
 	//using Try methods as it allow for unsinged ints
 	int goalRequirement = options->GetIntegerField(TEXT("GoalRequirement"));
@@ -224,6 +211,7 @@ void AApServerSlotDataSubsystem::ReconstructHubLayout() {
 	}
 }
 
+
 void AApServerSlotDataSubsystem::ReconstructExplorationCost() {
 	if (!replicatedExplorationCost.IsEmpty()) {
 		for (const FApReplicatedCostAmount& costEntry : replicatedExplorationCost) {
@@ -234,7 +222,8 @@ void AApServerSlotDataSubsystem::ReconstructExplorationCost() {
 	}
 }
 
-const TMap<int64, int> AApServerSlotDataSubsystem::GetCostsForMilestone(int tier, int milestone) {
+/*
+const TMap<int64, int>& AApServerSlotDataSubsystem::GetCostsForMilestone(int tier, int milestone) const {
 	int8 correctedTier = tier - 1;
 	int8 correctedMilestone = milestone - 1;
 
@@ -245,19 +234,22 @@ const TMap<int64, int> AApServerSlotDataSubsystem::GetCostsForMilestone(int tier
 		return hubLayout[correctedTier][correctedMilestone];
 	}
 	else {
-		return TMap<int64, int>();
+		static const TMap<int64, int> EmptyMap;
+		return EmptyMap;
 	}
 }
+*/
 
-const TMap<int64, int> AApServerSlotDataSubsystem::GetExplorationGoalCosts() {
+TMap<int64, int> AApServerSlotDataSubsystem::GetExplorationGoalCosts() const {
 	return explorationCosts;
 }
 
-int AApServerSlotDataSubsystem::GetNumberOfHubTiers() {
+/*
+int AApServerSlotDataSubsystem::GetNumberOfHubTiers() const {
 	return hubLayout.Num();
 }
 
-int AApServerSlotDataSubsystem::GetNumberOfMilestonesForTier(int tier) {
+int AApServerSlotDataSubsystem::GetNumberOfMilestonesForTier(int tier) const {
 	int8 correctedTier = tier - 1;
 
 	if (correctedTier <= (hubLayout.Num() - 1)) {
@@ -267,9 +259,10 @@ int AApServerSlotDataSubsystem::GetNumberOfMilestonesForTier(int tier) {
 	return 0;
 }
 
-TArray<int64> AApServerSlotDataSubsystem::GetStarterRecipeIds() {
+TArray<int64> AApServerSlotDataSubsystem::GetStarterRecipeIds() const {
 	return starterRecipeIds;
 }
+*/
 
 // is also fired when loading a fresh save
 void AApServerSlotDataSubsystem::PostLoadGame_Implementation(int32 saveVersion, int32 gameVersion) {

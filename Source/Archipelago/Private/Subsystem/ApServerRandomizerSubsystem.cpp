@@ -8,6 +8,7 @@
 #include "Subsystem/SubsystemActorManager.h"
 
 #include "Data/ApMappings.h"
+#include "Engine/GameInstance.h"
 
 DEFINE_LOG_CATEGORY(LogApServerRandomizerSubsystem);
 
@@ -239,6 +240,7 @@ void AApServerRandomizerSubsystem::ParseScoutedItemsAndCreateRecipiesAndSchemati
 	schematicPatcher->Server_SetTier0Recipes(currentPlayer, starterRecipes);
 	schematicPatcher->Server_SetItemInfoPerSchematicId(currentPlayer, itemInfoPerSchematicId);
 	schematicPatcher->Server_SetItemInfoPerMilestone(currentPlayer, itemInfosPerMilestone);
+	schematicPatcher->Server_SetSlotData(slotData);
 
 	areRecipiesAndSchematicsInitialized = true;
 }
