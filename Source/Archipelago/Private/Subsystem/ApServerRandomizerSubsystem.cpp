@@ -327,7 +327,7 @@ void AApServerRandomizerSubsystem::BeginPlay() {
 		harddriveRerollHookInitialized = true;
 	}
 
-	randomWorld = UGameplayStatics::GetCurrentLevelName(GetWorld(), true) == "ProceduralWorldLevel";
+	randomWorld = UGameplayStatics::GetCurrentLevelName(GetWorld(), true) != "Persistent_Level"; // base game uses `Persistent_Level`, random world uses `ProceduralWorldLevel`
 	FString key = FString::Format(TEXT("PTI:{0}:{1}:RandomWorld"), { connectionInfo->GetCurrentPlayerTeam(), connectionInfo->GetCurrentPlayerSlot() });
 	ap->SetDataStorageBoolField(key, randomWorld);
 }
