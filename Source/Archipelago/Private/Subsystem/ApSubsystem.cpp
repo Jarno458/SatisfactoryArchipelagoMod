@@ -8,6 +8,7 @@
 #include "SessionSettings/SessionSettingsManager.h"
 #include "Settings/SMLOptionsLibrary.h"
 #include "Logging/StructuredLog.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 
 DEFINE_LOG_CATEGORY(LogApSubsystem);
 
@@ -449,6 +450,57 @@ void AApSubsystem::SetDataStorageJsonField(const FString& key, const TSharedRef<
 	setCmd->SetStringField("cmd", "Set");
 	setCmd->SetStringField("key", key);
 	setCmd->SetObjectField("default", MakeShared<FJsonObject>());
+	setCmd->SetArrayField("operations", operations);
+
+	Send(setCmd);
+}
+
+void AApSubsystem::SetDataStorageBoolField(const FString& key, bool value) const
+{
+	if (config.SaveMode) {
+		UE_LOG(LogApSubsystem, Warning, TEXT("AApSubsystem::SetDataStorageBoolField() called in Safe Mode, ignoring request"));
+		return;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> operations;
+
+	TSharedRef<FJsonObject> replaceOperation = MakeShared<FJsonObject>();
+	replaceOperation->SetStringField("operation", "replace");
+	replaceOperation->SetBoolField("value", value);
+
+	operations.Add(MakeShared<FJsonValueObject>(replaceOperation));
+
+	TSharedRef<FJsonObject> setCmd = MakeShared<FJsonObject>();
+	setCmd->SetStringField("cmd", "Set");
+	setCmd->SetStringField("key", key);
+	setCmd->SetBoolField("default", false);
+	setCmd->SetArrayField("operations", operations);
+
+	Send(setCmd);
+}
+
+void AApSubsystem::AppendDataStorageJsonField(const FString& key, const TSharedRef<FJsonObject>& json) const
+{
+	if (config.SaveMode) {
+		UE_LOG(LogApSubsystem, Warning, TEXT("AApSubsystem::AppendDataStorageJsonField() called in Safe Mode, ignoring request"));
+		return;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> wrapper;
+	 wrapper.Add(MakeShared<FJsonValueObject>(json));
+
+	TArray<TSharedPtr<FJsonValue>> operations;
+
+	TSharedRef<FJsonObject> addOperation = MakeShared<FJsonObject>();
+	addOperation->SetStringField("operation", "add");
+	addOperation->SetArrayField("value", wrapper);
+
+	operations.Add(MakeShared<FJsonValueObject>(addOperation));
+
+	TSharedRef<FJsonObject> setCmd = MakeShared<FJsonObject>();
+	setCmd->SetStringField("cmd", "Set");
+	setCmd->SetStringField("key", key);
+	setCmd->SetArrayField("default", TArray<TSharedPtr<FJsonValue>>());
 	setCmd->SetArrayField("operations", operations);
 
 	Send(setCmd);

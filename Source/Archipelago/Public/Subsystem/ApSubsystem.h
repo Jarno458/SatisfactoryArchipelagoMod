@@ -20,6 +20,7 @@
 
 #include "Archipelago.h"
 #include "Archipelago_Satisfactory.h"
+#include "Dom/JsonValue.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogApSubsystem, Log, All);
 
@@ -117,6 +118,8 @@ public:
 	void GetDataStorageJsonFields(const TSet<FString>& keys, TFunction<void(const FString&, const TSharedRef<FJsonValue>&)> callback);
 	void GetDataStorageInt64Fields(const TSet<FString>& keys, TFunction<void(const FString&, const uint64*)> callback);
 	void SetDataStorageJsonField(const FString& key, const TSharedRef<FJsonObject>& json) const;
+	void SetDataStorageBoolField(const FString& key, bool value) const;
+	void AppendDataStorageJsonField(const FString& key, const TSharedRef<FJsonObject>& json) const;
 
 	void SetVaultState(const TMap<FString, TMap<FString, float>>& vaultItemTraitMapping) const;
 	void SetGiftBoxState(bool open, const TSet<FString>& acceptedTraits) const;

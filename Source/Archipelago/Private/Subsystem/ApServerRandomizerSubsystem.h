@@ -12,6 +12,7 @@
 
 #include "Subsystem/ApTrapSubsystem.h"
 #include "ApVaultSubsystem.h"
+#include "FGDropPod.h"
 #include "Data/ApTypes.h"
 #include "Subsystem/ApPortalSubsystem.h"
 #include "Subsystem/ApMappingsSubsystem.h"
@@ -74,6 +75,8 @@ private:
 	int currentItemIndex = 0;
 	int lastGamePhase = -1;
 
+	bool randomWorld;
+
 	AFGSchematicManager* SManager;
 	AFGResearchManager* RManager;
 	AFGGamePhaseManager* phaseManager;
@@ -110,6 +113,7 @@ private:
 
 	bool harddriveRerollHookInitialized = false;
 	FDelegateHandle harddriveRerollHookHandler;
+	FDelegateHandle droppodOpenAttemptHookHandler;
 
 	void ScoutArchipelagoItems();
 	void ParseScoutedItemsAndCreateRecipiesAndSchematics();
@@ -122,7 +126,7 @@ private:
 	void ProcessReceivedItems();
 	void AwardItem(int64 itemId, bool isFromServer);
 
-	AFGCharacterPlayer* GetLocalPlayer();
+	AFGCharacterPlayer* GetLocalPlayer() const;
 
 	void CollectLocation(int64 itemId);
 	void HandleCheckedLocations();
@@ -140,5 +144,8 @@ private:
 	void OnUnclaimedHardDrivesUpdated();
 
 	void OnAvaiableSchematicsChanged();
+
+	void OnDropPodOpenedAttempt(bool opened, AFGDropPod* self, AFGCharacterPlayer* arg1) const;
+
 };
 

@@ -285,18 +285,24 @@ int64 AApGoalSubsystem::GetTotalRemainingPoints() const {
 }
 
 bool AApGoalSubsystem::AreGoalsCompleted() {
+	const bool isSpaceElevatorGoalCompleted = CheckSpaceElevatorGoal();
+	const bool isResourceSinkGoalCompleted = CheckResourceSinkPointsGoal();
+	const bool isResourceSinkPerMinuteGoalCompleted = CheckResourceSinkPointPerMinuteGoal();
+	const bool isExplorationGoalCompleted = CheckExplorationGoal();
+	const bool isFicsmasGoalCompleted = CheckFicsmasGoal();
+
 	if (ReplicatedGoals.RequireAllGoals())
-		return   (!ReplicatedGoals.IsSpaceElevatorGoalEnabled() || CheckSpaceElevatorGoal())
-		&& (!ReplicatedGoals.IsResourceSinkGoalEnabled() || CheckResourceSinkPointsGoal())
-		&& (!ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() || CheckResourceSinkPointPerMinuteGoal())
-		&& (!ReplicatedGoals.IsExplorationGoalEnabled() || CheckExplorationGoal())
-		&& (!ReplicatedGoals.IsFicsmasGoalEnabled() || CheckFicsmasGoal());
+		return   (!ReplicatedGoals.IsSpaceElevatorGoalEnabled() || isSpaceElevatorGoalCompleted)
+		&& (!ReplicatedGoals.IsResourceSinkGoalEnabled() || isResourceSinkGoalCompleted)
+		&& (!ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() || isResourceSinkPerMinuteGoalCompleted)
+		&& (!ReplicatedGoals.IsExplorationGoalEnabled() || isExplorationGoalCompleted)
+		&& (!ReplicatedGoals.IsFicsmasGoalEnabled() || isFicsmasGoalCompleted);
 	else
-		return   (ReplicatedGoals.IsSpaceElevatorGoalEnabled() && CheckSpaceElevatorGoal())
-		|| (ReplicatedGoals.IsResourceSinkGoalEnabled() && CheckResourceSinkPointsGoal())
-		|| (ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() && CheckResourceSinkPointPerMinuteGoal())
-		|| (ReplicatedGoals.IsExplorationGoalEnabled() && CheckExplorationGoal())
-		|| (ReplicatedGoals.IsFicsmasGoalEnabled() && CheckFicsmasGoal());
+		return   (ReplicatedGoals.IsSpaceElevatorGoalEnabled() && isSpaceElevatorGoalCompleted)
+		|| (ReplicatedGoals.IsResourceSinkGoalEnabled() && isResourceSinkGoalCompleted)
+		|| (ReplicatedGoals.IsResourceSinkPerMinuteGoalEnabled() && isResourceSinkPerMinuteGoalCompleted)
+		|| (ReplicatedGoals.IsExplorationGoalEnabled() && isExplorationGoalCompleted)
+		|| (ReplicatedGoals.IsFicsmasGoalEnabled() && isFicsmasGoalCompleted);
 }
 
 bool AApGoalSubsystem::CheckSpaceElevatorGoal() {

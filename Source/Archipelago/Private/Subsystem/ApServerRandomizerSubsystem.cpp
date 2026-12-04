@@ -1,5 +1,6 @@
 #include "Subsystem/ApServerRandomizerSubsystem.h"
 
+#include "FGDropPod.h"
 #include "Configuration/Properties/ConfigPropertyBool.h"
 #include "Configuration/Properties/ConfigPropertyInteger.h"
 #include "FGGamePhase.h"
@@ -9,6 +10,7 @@
 
 #include "Data/ApMappings.h"
 #include "Engine/GameInstance.h"
+#include "Kismet/GameplayStatics.h"
 
 DEFINE_LOG_CATEGORY(LogApServerRandomizerSubsystem);
 
@@ -48,7 +50,7 @@ void AApServerRandomizerSubsystem::DispatchLifecycleEvent(ELifecyclePhase phase,
 
 		contentRegistry = UModContentRegistry::Get(world);
 		fgcheck(contentRegistry)
-		ap = AApSubsystem::Get(world);
+			ap = AApSubsystem::Get(world);
 		fgcheck(ap);
 		connectionInfo = AApConnectionInfoSubsystem::Get(world);
 		fgcheck(connectionInfo);
@@ -56,22 +58,22 @@ void AApServerRandomizerSubsystem::DispatchLifecycleEvent(ELifecyclePhase phase,
 		fgcheck(slotData);
 		mappingSubsystem = AApMappingsSubsystem::Get(world);
 		fgcheck(mappingSubsystem)
-		RManager = AFGResearchManager::Get(world);
+			RManager = AFGResearchManager::Get(world);
 		fgcheck(RManager);
 		SManager = AFGSchematicManager::Get(world);
 		fgcheck(SManager);
 		unlockSubsystem = AFGUnlockSubsystem::Get(world);
 		fgcheck(unlockSubsystem)
-		hardDriveGachaSubsystem = AApHardDriveGachaSubsystem::Get(world);
+			hardDriveGachaSubsystem = AApHardDriveGachaSubsystem::Get(world);
 		fgcheck(hardDriveGachaSubsystem)
-		schematicPatcher = AApSchematicPatcherSubsystem::Get(world);
+			schematicPatcher = AApSchematicPatcherSubsystem::Get(world);
 		fgcheck(schematicPatcher);
 		mamTreeSubsystem = AApMamTreeSubsystem::Get(world);
 		fgcheck(mamTreeSubsystem);
 		vaultSubsystem = AApVaultSubsystem::Get(world);
 		fgcheck(vaultSubsystem)
 
-		ap->SetItemReceivedCallback([this](int64 itemid, bool isFromServer) { ReceiveItem(itemid, isFromServer); });
+			ap->SetItemReceivedCallback([this](int64 itemid, bool isFromServer) { ReceiveItem(itemid, isFromServer); });
 		ap->SetLocationCheckedCallback([this](int64 itemid) { CollectLocation(itemid); });
 		ap->SetReconnectCallback([this]() { ResetCurrentItemCounter(); });
 
@@ -318,9 +320,16 @@ void AApServerRandomizerSubsystem::BeginPlay() {
 			OnUnclaimedHardDrivesUpdated();
 			});
 
+		droppodOpenAttemptHookHandler = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGDropPod, OpenDropPod, [this](bool opened, AFGDropPod* self, AFGCharacterPlayer* arg1) {
+			OnDropPodOpenedAttempt(opened, self, arg1);
+			});
+
 		harddriveRerollHookInitialized = true;
 	}
-	void RerollHardDriveRewards(class AFGPlayerController* controller, int32 hardDriveID);
+
+	randomWorld = UGameplayStatics::GetCurrentLevelName(GetWorld(), true) == "ProceduralWorldLevel";
+	FString key = FString::Format(TEXT("PTI:{0}:{1}:RandomWorld"), { connectionInfo->GetCurrentPlayerTeam(), connectionInfo->GetCurrentPlayerSlot() });
+	ap->SetDataStorageBoolField(key, randomWorld);
 }
 
 void AApServerRandomizerSubsystem::Tick(float DeltaTime) {
@@ -331,6 +340,9 @@ void AApServerRandomizerSubsystem::Tick(float DeltaTime) {
 
 	if (connectionInfo->GetConnectionState() != EApConnectionState::Connected)
 		return;
+
+	const FString LevelName = UGameplayStatics::GetCurrentLevelName(GetWorld(), true);
+	UE_LOGFMT(LogApSubsystem, Display, "AApServerRandomizerSubsystem::Tick() current level {0}", LevelName);
 
 	HandleCheckedLocations();
 
@@ -347,6 +359,9 @@ void AApServerRandomizerSubsystem::EndPlay(const EEndPlayReason::Type endPlayRea
 
 	if (harddriveRerollHookHandler.IsValid())
 		UNSUBSCRIBE_METHOD(AFGResearchManager::RerollHardDriveRewards, harddriveRerollHookHandler);
+
+	if (droppodOpenAttemptHookHandler.IsValid())
+		UNSUBSCRIBE_UOBJECT_METHOD(AFGDropPod, OpenDropPod, droppodOpenAttemptHookHandler);
 }
 
 void AApServerRandomizerSubsystem::ReceiveItem(int64 itemid, bool isFromServer) {
@@ -694,7 +709,24 @@ void AApServerRandomizerSubsystem::HandleCheckedLocations() {
 	}
 }
 
-AFGCharacterPlayer* AApServerRandomizerSubsystem::GetLocalPlayer() {
+void AApServerRandomizerSubsystem::OnDropPodOpenedAttempt(bool opened, AFGDropPod* self, AFGCharacterPlayer* arg1) const
+{
+	if (!opened || randomWorld)
+		return;
+
+	FVector location = self->GetActorLocation();
+
+	TSharedRef<FJsonObject> locationObject = MakeShared<FJsonObject>();
+	locationObject->SetField("X", MakeShared<FJsonValueNumberString>(LexToString(FMath::RoundToInt(location.X))));
+	locationObject->SetField("Y", MakeShared<FJsonValueNumberString>(LexToString(FMath::RoundToInt(location.Y))));
+	locationObject->SetField("Z", MakeShared<FJsonValueNumberString>(LexToString(FMath::RoundToInt(location.Z))));
+
+	FString key = FString::Format(TEXT("PTI:{0}:{1}:OpenedDropPods"), { connectionInfo->GetCurrentPlayerTeam(), connectionInfo->GetCurrentPlayerSlot() });
+
+	ap->AppendDataStorageJsonField(key, locationObject);
+}
+
+AFGCharacterPlayer* AApServerRandomizerSubsystem::GetLocalPlayer() const {
 	if (IsRunningDedicatedServer())
 		return nullptr;
 
